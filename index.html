@@ -788,22 +788,63 @@ function run(){
                   plog("X1408S-PARKSREADY","n="+parkWorkers.length);
                   var s2Lo=Number(rig2.S&0xffffffffn), s2Hi=Number((rig2.S>>32n)&0xffffffffn);
                   var wBuildCalls=function(rig,calls,startAddr,doneAddr,finalSave,delayCalls){
-                    var insts=[];
-                    if(startAddr){ insts.push(G.POP_RAX); insts.push(1n); insts.push(G.POP_RDI); insts.push(startAddr); insts.push(G.MRDIAX); }
-                    var dc=delayCalls|0;
-                    var gpid=mp+4736n;
-                    for(var di=0;di<dc;di++) insts.push(gpid);
-                    var ag=[G.POP_RDI,G.POP_RSI,G.POP_RDX,G.POP_RCX,G.POP_R8,G.POP_R9];
-                    var targetParity=-1;
-                    for(var ci=0;ci<calls.length;ci++){
-                      var call=calls[ci];
-                      if(targetParity>=0 && ((insts.length&1)!==targetParity)) insts.push(G.XOR);
-                      for(var ai=0;ai<call.args.length;ai++){ insts.push(ag[ai]); insts.push(call.args[ai]); }
-                      if(targetParity<0) targetParity=insts.length&1;
-                      if(call.rax!==undefined){ insts.push(G.XOR); insts.push(G.POP_RAX); insts.push(BigInt(call.rax)); }
-                      insts.push(call.raw!==undefined ? BigInt(call.raw) : (mp+BigInt(SYSOFF[call.num])));
-                      if(call.save){ insts.push(G.POP_RDI); insts.push(call.save); insts.push(G.MRDIAX); }
-                    }
+    var insts=[];
+    if(startAddr){ insts.push(G.POP_RAX); insts.push(1n); insts.push(G.POP_RDI); insts.push(startAddr); insts.push(G.MRDIAX); }
+    var dc=delayCalls|0;
+    var gpid=mp+4736n;
+    for(var di=0;di<dc;di++) insts.push(gpid);
+    var ag=[G.POP_RDI,G.POP_RSI,G.POP_RDX,G.POP_RCX,G.POP_R8,G.POP_R9];
+    var targetParity=-1;
+
+    if(!Array.isArray(calls)) calls=[];
+
+    for(var ci=0;ci<calls.length;ci++){
+      var call=calls[ci];
+
+      // ---- FIX 1: пропускаем дырки/не-объекты (причина 'call.args' TypeError) ----
+      if(!call || typeof call!=='object'){ continue; }
+
+      // ---- FIX 2: резолвим адрес syscall ДО того, как что-то пушим ----
+      var sysAddr;
+      if(call.raw!==undefined){
+        sysAddr=BigInt(call.raw);
+      } else {
+        var off=(call.num!==undefined) ? SYSOFF[call.num] : undefined;
+        if(off===undefined){
+          // неизвестный syscall — пропускаем, иначе BigInt(undefined) кинет
+          try{ console.warn('wBuildCalls: unknown syscall num',call.num,'-> skip'); }catch(e){}
+          continue;
+        }
+        sysAddr=mp+BigInt(off);
+      }
+
+      // Выравнивание чётности блока аргументов (как в оригинале)
+      if(targetParity>=0 && ((insts.length&1)!==targetParity)) insts.push(G.XOR);
+
+      // ---- FIX 3: защита на случай call.args === undefined ----
+      var cargs=call.args || [];
+      var argc=Math.min(cargs.length, ag.length);
+      for(var ai=0;ai<argc;ai++){
+        insts.push(ag[ai]);
+        // ---- FIX 4: BigInt(undefined) тоже кидает — подставляем 0n ----
+        insts.push(cargs[ai]===undefined ? 0n : BigInt(cargs[ai]));
+      }
+      if(targetParity<0) targetParity=insts.length&1;
+
+      if(call.rax!==undefined){
+        insts.push(G.XOR);
+        insts.push(G.POP_RAX);
+        insts.push(BigInt(call.rax));
+      }
+
+      insts.push(sysAddr);
+
+      if(call.save){
+        insts.push(G.POP_RDI);
+        insts.push(call.save);
+        insts.push(G.MRDIAX);
+      }
+    }
                     var fsAddr=(finalSave!==undefined)?finalSave:rig.F;
                     insts.push(G.POP_RDI); insts.push(fsAddr); insts.push(G.MRDIAX);
                     if(doneAddr){ insts.push(G.POP_RAX); insts.push(1n); insts.push(G.POP_RDI); insts.push(doneAddr); insts.push(G.MRDIAX); }
