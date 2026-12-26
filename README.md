@@ -7,7 +7,7 @@ All exploit code and the original page are by **mansoor0x** (X: [@ZeroMan_1](htt
 The GoldHEN payload (`goldhen.bin`) is by **SiSTRo** (GoldHEN 2.4b19.2).
 All credit for the 14.05 chain goes to them.
 
-## Only change in this fork: LOGSOCK blocking connect (speed fix)
+## Fork changes
 
 In `index.html`, right after `X1408S-PARKS`, the page opens a socket and calls a
 blocking `connect()` to the hardcoded address `192.168.0.111:1992`:
@@ -34,6 +34,15 @@ The return value of that `connect()` is not used; the chain later uses fd 3.
 Result: GoldHEN loads much faster (`PARKS -> LOGSOCK -> SETUP -> PREFILL` with no delay).
 
 Tested on PS4 14.05.
+
+
+## wBuildCalls undefined-call fix
+
+The call builder now validates each call descriptor and its argument list before
+building the chain. The race-call list is also bounded by the actual number of
+created spray calls instead of assuming entries exist through index 114. This
+prevents sparse/undefined entries from reaching `wBuildCalls` and producing
+`TypeError: undefined is not an object (evaluating 'call.args')`.
 
 ## f.ttf
 
