@@ -17,10 +17,15 @@ const INLINE_OFF = 0x10;
 const M_FUNCTION = 0x28;
 const EXECUTABLE = 0x18;
 
+function u32(v, what) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new Error("bad " + what);
+    return n >>> 0;
+}
 function view(lo, hi) {
     if (!wired) throw new Error("worker arw is not wired yet");
-    master[VECTOR_OFF / 4] = lo >>> 0;
-    master[VECTOR_OFF / 4 + 1] = hi >>> 0;
+    master[VECTOR_OFF / 4] = u32(lo, "lo");
+    master[VECTOR_OFF / 4 + 1] = u32(hi, "hi");
     return victim;
 }
 function at(a, n) {
@@ -39,11 +44,14 @@ function wr8(lo, hi, vlo, vhi) {
     dv.setUint32(4, vhi >>> 0, true);
 }
 function addrofRaw(obj) {
+    if (!wired || !leakObj) throw new Error("worker arw is not wired yet");
     leakObj.obj = obj;
-    const dv = view(leakLo, leakHi);
-    const a = [dv.getUint32(INLINE_OFF, true), dv.getUint32(INLINE_OFF + 4, true)];
-    leakObj.obj = null;
-    return a;
+    try {
+        const dv = view(leakLo, leakHi);
+        return [dv.getUint32(INLINE_OFF, true), dv.getUint32(INLINE_OFF + 4, true)];
+    } finally {
+        leakObj.obj = null;
+    }
 }
 function bufAddrW(ab) {
     const cell = addrofRaw(ab);
@@ -74,37 +82,46 @@ const api = {
 
     setup(lo, hi) {
         pivotObj = {};
-        leakLo = lo >>> 0;
-        leakHi = hi >>> 0;
+        leakLo = u32(lo, "lo");
+        leakHi = u32(hi, "hi");
         wired = true;
-        const dv = view(leakLo, leakHi);
-        const h0 = dv.getUint32(0, true), h1 = dv.getUint32(4, true);
-        if (h0 === 0 && h1 === 0) {
+        try {
+            const dv = view(leakLo, leakHi);
+            const h0 = dv.getUint32(0, true), h1 = dv.getUint32(4, true);
+            if (h0 === 0 && h1 === 0) {
+                wired = false;
+                pivotObj = null;
+                throw new Error("leak cell header reads zero -- the wire did not take");
+            }
+            return [h0, h1];
+        } catch (err) {
             wired = false;
-            throw new Error("leak cell header reads zero -- the wire did not take");
+            pivotObj = null;
+            throw err;
         }
-        return [h0, h1];
     },
 
     readU32(lo, hi, count) {
-        if (count < 1 || count * 4 > 0x30) throw new Error("count out of range");
-        const dv = view(lo >>> 0, hi >>> 0);
+        count = Number(count);
+        if (!Number.isFinite(count) || count < 1 || count * 4 > 0x30) throw new Error("count out of range");
+        const dv = view(lo, hi);
         const out = [];
         for (let i = 0; i < count; ++i) out.push(dv.getUint32(i * 4, true));
         return out;
     },
 
     writeU32(lo, hi, values) {
-        if (values.length * 4 > 0x30) throw new Error("too many values");
-        const dv = view(lo >>> 0, hi >>> 0);
+        if (!Array.isArray(values) || values.length * 4 > 0x30) throw new Error("too many values");
+        const dv = view(lo, hi);
         for (let i = 0; i < values.length; ++i)
-            dv.setUint32(i * 4, values[i] >>> 0, true);
+            dv.setUint32(i * 4, u32(values[i], "value"), true);
         return values.length;
     },
 
     makeCtx(stackSize) {
         if (!wired) throw new Error("worker arw is not wired yet");
         const size = (stackSize | 0) || 0x2000;
+        if (size < 0x1000 || size > 0x100000) throw new Error("stackSize out of range");
         const sb = new ArrayBuffer(0x20);
         const pb = new ArrayBuffer(0x200);
         const kb = new ArrayBuffer(size);
@@ -119,6 +136,9 @@ const api = {
 
     armPivot(g0lo, g0hi) {
         if (armed) throw new Error("already armed");
+        if (!wired) throw new Error("worker arw is not wired yet");
+        g0lo = u32(g0lo, "g0lo");
+        g0hi = u32(g0hi, "g0hi");
         const fn = addrofRaw(Math.expm1);
         const fx = at(fn, EXECUTABLE);
         const ex = rd8(fx[0], fx[1]);
@@ -140,14 +160,19 @@ const api = {
 
     fire(sLo, sHi) {
         if (!armed) throw new Error("pivot is not armed");
+        sLo = u32(sLo, "sLo");
+        sHi = u32(sHi, "sHi");
         const pa = addrofRaw(pivotObj);
         const saved = rd8(pa[0], pa[1]);
-        wr8(pa[0], pa[1], sLo >>> 0, sHi >>> 0);
+        wr8(pa[0], pa[1], sLo, sHi);
         const t0 = performance.now();
-        Math.expm1(pivotObj);
-        lastFireMs = performance.now() - t0;
-        wr8(pa[0], pa[1], saved[0], saved[1]);
-        return { ok: true, ms: lastFireMs };
+        try {
+            Math.expm1(pivotObj);
+            lastFireMs = performance.now() - t0;
+            return { ok: true, ms: lastFireMs };
+        } finally {
+            wr8(pa[0], pa[1], saved[0], saved[1]);
+        }
     }
 };
 
@@ -163,8 +188,13 @@ self.onmessage = function (e) {
         out = { id: id, type: "err", value: (err && err.message) ? err.message : String(err) };
     }
     if (transfer.length) {
-        self.postMessage(out, transfer);
-        transfer.length = 0;
+        const t = transfer.splice(0, transfer.length);
+        try {
+            self.postMessage(out, t);
+        } catch (err) {
+            out = { id: id, type: "err", value: (err && err.message) ? err.message : String(err) };
+            self.postMessage(out);
+        }
     } else {
         self.postMessage(out);
     }
